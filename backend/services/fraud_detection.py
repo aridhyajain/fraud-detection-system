@@ -24,7 +24,6 @@ def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any
     
     # 0. Medium risk rule: Moderate amount from a new account (< 30 days)
     account_age_days = transaction.get("account_age_days", transaction.get("account_age_hours", float("inf")) / 24.0)
-    print(f"[DEBUG] Medium risk check: amount={amount}, account_age_days={account_age_days:.2f}")
     if 10000 <= amount <= 100000 and account_age_days < 30:
         return score_transaction(0.60, context=transaction)
 

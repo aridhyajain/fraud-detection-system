@@ -155,5 +155,11 @@ fraud-detection/
    npm run dev
    ```
 
+## Known Limitations
+
+* The JWT access token is stored in the browser's localStorage, which is convenient for development but exposed to XSS. A production deployment should use httpOnly cookies instead.
+* The seed script creates a demo admin account with a weak password. Change it before deploying anywhere public.
+* The dataset is synthetic, so model performance numbers don't reflect real-world fraud detection.
+
 ## License
 Academic project. All rights reserved.
