@@ -50,7 +50,7 @@ function getStatusDisplay(t) {
   };
 }
 
-export default function TransactionTable({ transactions, onActionComplete, hideRiskScore = false, isAdmin = false, showStatusColumn = false }) {
+export default function TransactionTable({ transactions, onActionComplete, hideRiskScore = false, isAdmin = false, showStatusColumn = false, showSenderColumn = true }) {
   const [processingId, setProcessingId] = useState(null);
 
   const handleAction = async (id, action) => {
@@ -84,7 +84,7 @@ export default function TransactionTable({ transactions, onActionComplete, hideR
           <tr style={{ borderBottom: "1px solid var(--border-subtle)", color: "var(--text-secondary)", fontSize: "0.875rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>
             <th style={{ padding: "1rem" }}>ID</th>
             <th style={{ padding: "1rem" }}>Amount</th>
-            <th style={{ padding: "1rem" }}>Sender</th>
+            {showSenderColumn && <th style={{ padding: "1rem" }}>Sender</th>}
             <th style={{ padding: "1rem" }}>Receiver</th>
             <th style={{ padding: "1rem" }}>Time</th>
             {!hideRiskScore && <th style={{ padding: "1rem" }}>Risk</th>}
@@ -100,7 +100,7 @@ export default function TransactionTable({ transactions, onActionComplete, hideR
                 onMouseOut={(e) => e.currentTarget.style.backgroundColor = "transparent"}>
               <td style={{ padding: "1rem" }}>#{t.id}</td>
               <td style={{ padding: "1rem", fontWeight: "600" }}>{formatINR(t.amount)}</td>
-              <td style={{ padding: "1rem" }}>{t.sender_username || t.nameOrig}</td>
+              {showSenderColumn && <td style={{ padding: "1rem" }}>{t.sender_username || t.nameOrig}</td>}
               <td style={{ padding: "1rem" }}>{t.nameDest}</td>
               <td style={{ padding: "1rem", color: "var(--text-muted)", fontSize: "0.875rem" }}>
                 {new Date(t.timestamp).toLocaleString()}

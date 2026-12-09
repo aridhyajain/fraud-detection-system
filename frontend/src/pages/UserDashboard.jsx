@@ -264,6 +264,7 @@ export default function UserDashboard() {
               transactions={transactions}
               hideRiskScore={true}
               showStatusColumn={true}
+              showSenderColumn={false}
             />
           )}
         </div>
