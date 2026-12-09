@@ -65,10 +65,8 @@ export default function UserDashboard() {
       const token = localStorage.getItem("access_token");
       const numAmount = parseFloat(amount);
       const payload = {
-        step: 1,
         type: "UPI",
         amount: numAmount,
-        nameOrig: "CurrentUser", // Dummy or fetch from token if available
         oldbalanceOrg: 50000,
         newbalanceOrig: 50000 - numAmount,
         nameDest: receiver,
@@ -265,6 +263,7 @@ export default function UserDashboard() {
             <TransactionTable 
               transactions={transactions}
               hideRiskScore={true}
+              showStatusColumn={true}
             />
           )}
         </div>

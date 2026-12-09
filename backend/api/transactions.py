@@ -33,10 +33,10 @@ settings = get_settings()
 # ── Pydantic schemas ────────────────────────────────────────────
 
 class TransactionCreate(BaseModel):
-    step: int = 1
+    step: Optional[int] = None
     type: str
     amount: float
-    nameOrig: str
+    nameOrig: Optional[str] = None
     oldbalanceOrg: float
     newbalanceOrig: float
     nameDest: str
@@ -46,8 +46,20 @@ class TransactionCreate(BaseModel):
     isFlaggedFraud: int = 0
 
 
-class TransactionResponse(TransactionCreate):
+class TransactionResponse(BaseModel):
     id: int
+    step: int
+    type: str
+    amount: float
+    nameOrig: str
+    sender_username: Optional[str] = None
+    oldbalanceOrg: float
+    newbalanceOrig: float
+    nameDest: str
+    oldbalanceDest: float
+    newbalanceDest: float
+    isFraud: int
+    isFlaggedFraud: int
     risk_score: Optional[int]
     risk_tier: Optional[str]
     status: Optional[str]
@@ -126,6 +138,38 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_IST = timezone(timedelta(hours=5, minutes=30))
+# Fixed midnight IST Monday reference so step % 24 == IST hour of day (0-23)
+_STEP_EPOCH_IST = datetime(2026, 1, 5, 0, 0, 0, tzinfo=_IST)
+
+
+def _current_ist_step() -> int:
+    """Compute whole hours elapsed since _STEP_EPOCH_IST in IST."""
+    now_ist = datetime.now(_IST)
+    return max(1, int((now_ist - _STEP_EPOCH_IST).total_seconds() // 3600))
+
+
+def _attach_sender_usernames(db: Session, txns: List[Transaction]) -> List[Transaction]:
+    """Attach sender_username for transactions whose nameOrig uses U<user_id>."""
+    user_ids = {
+        int(txn.nameOrig[1:])
+        for txn in txns
+        if txn.nameOrig and txn.nameOrig.startswith("U") and txn.nameOrig[1:].isdigit()
+    }
+
+    username_map = {}
+    if user_ids:
+        rows = db.query(Admin.id, Admin.username).filter(Admin.id.in_(user_ids)).all()
+        username_map = {uid: uname for uid, uname in rows}
+
+    for txn in txns:
+        if txn.nameOrig and txn.nameOrig.startswith("U") and txn.nameOrig[1:].isdigit():
+            txn.sender_username = username_map.get(int(txn.nameOrig[1:]))
+        else:
+            txn.sender_username = None
+    return txns
+
+
 # ═══════════════════════════════════════════════════════════════
 # Admin-only endpoints (existing)
 # ═══════════════════════════════════════════════════════════════
@@ -141,7 +185,7 @@ def get_all_transactions(
         # Normalize badge to HIGH
         if txn.risk_tier in ("High", "CRITICAL") or (txn.risk_score is not None and txn.risk_score > 70):
             txn.risk_tier = "HIGH"
-    return txns
+    return _attach_sender_usernames(db, txns)
 
 
 @router.get("/my", response_model=List[UserTransactionResponse])
@@ -168,6 +212,7 @@ def get_transaction(
     txn = db.query(Transaction).filter(Transaction.id == id).first()
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    _attach_sender_usernames(db, [txn])
     return txn
 
 
@@ -179,6 +224,10 @@ def analyze_transaction(
 ):
     """Run fraud detection on a given transaction and return risk score + tier."""
     txn_dict = txn.model_dump()
+    if txn_dict.get("step") is None:
+        txn_dict["step"] = _current_ist_step()
+    if not txn_dict.get("nameOrig"):
+        txn_dict["nameOrig"] = f"U{current_admin.id}"
     
     # Run pipeline
     risk_result = detect(txn_dict)
@@ -192,6 +241,7 @@ def analyze_transaction(
     db.add(db_txn)
     db.commit()
     db.refresh(db_txn)
+    _attach_sender_usernames(db, [db_txn])
     
     return db_txn
 
@@ -226,6 +276,9 @@ def submit_transaction(
 
     # ── Run fraud pipeline ──────────────────────────────────
     txn_dict = txn.model_dump()
+    # Always derive sender identity and step server-side; ignore client values
+    txn_dict["nameOrig"] = f"U{current_user.id}"
+    txn_dict["step"] = _current_ist_step()
     age_td = _utcnow() - current_user.created_at
     txn_dict["account_age_days"] = age_td.total_seconds() / 86400.0
     risk_result = detect(txn_dict)
@@ -428,6 +481,7 @@ def confirm_fraud(
     
     from services.retraining import trigger_retraining_if_needed
     trigger_retraining_if_needed(background_tasks)
+    _attach_sender_usernames(db, [txn])
     
     return txn
 
@@ -458,6 +512,7 @@ def clear_false_positive(
     
     from services.retraining import trigger_retraining_if_needed
     trigger_retraining_if_needed(background_tasks)
+    _attach_sender_usernames(db, [txn])
     
     return txn
 
@@ -479,5 +534,6 @@ def clear_pending_transaction(
     txn.status = "cleared"
     db.commit()
     db.refresh(txn)
+    _attach_sender_usernames(db, [txn])
     
     return txn

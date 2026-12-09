@@ -1,7 +1,56 @@
 import React, { useState } from "react";
 import RiskBadge from "./RiskBadge";
 
-export default function TransactionTable({ transactions, onActionComplete, hideRiskScore = false, isAdmin = false }) {
+function formatINR(amount) {
+  const num = Number(amount ?? 0);
+  return `₹${num.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function getStatusDisplay(t) {
+  if (t.isFraud === 1 || t.status === "confirmed_fraud") {
+    return {
+      label: "Confirmed Fraud",
+      color: "var(--accent-rose)",
+      backgroundColor: "rgba(251, 113, 133, 0.15)",
+      border: "1px solid rgba(251, 113, 133, 0.3)",
+    };
+  }
+  if (t.status === "blocked" || t.status === "frozen") {
+    return {
+      label: t.status === "frozen" ? "Frozen" : "Blocked",
+      color: "var(--accent-rose)",
+      backgroundColor: "rgba(251, 113, 133, 0.15)",
+      border: "1px solid rgba(251, 113, 133, 0.3)",
+    };
+  }
+  if (t.status === "pending_otp") {
+    return {
+      label: "Pending OTP",
+      color: "var(--accent-amber)",
+      backgroundColor: "rgba(251, 191, 36, 0.15)",
+      border: "1px solid rgba(251, 191, 36, 0.3)",
+    };
+  }
+  if (t.status === "cleared") {
+    return {
+      label: "Verified",
+      color: "var(--accent-emerald)",
+      backgroundColor: "rgba(52, 211, 153, 0.15)",
+      border: "1px solid rgba(52, 211, 153, 0.3)",
+    };
+  }
+  return {
+    label: "Approved",
+    color: "var(--accent-emerald)",
+    backgroundColor: "rgba(52, 211, 153, 0.15)",
+    border: "1px solid rgba(52, 211, 153, 0.3)",
+  };
+}
+
+export default function TransactionTable({ transactions, onActionComplete, hideRiskScore = false, isAdmin = false, showStatusColumn = false }) {
   const [processingId, setProcessingId] = useState(null);
 
   const handleAction = async (id, action) => {
@@ -39,7 +88,9 @@ export default function TransactionTable({ transactions, onActionComplete, hideR
             <th style={{ padding: "1rem" }}>Receiver</th>
             <th style={{ padding: "1rem" }}>Time</th>
             {!hideRiskScore && <th style={{ padding: "1rem" }}>Risk</th>}
-            <th style={{ padding: "1rem", textAlign: "right" }}>Actions</th>
+            <th style={{ padding: "1rem", textAlign: "right" }}>
+              {showStatusColumn ? "Status" : "Actions"}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -48,8 +99,8 @@ export default function TransactionTable({ transactions, onActionComplete, hideR
                 onMouseOver={(e) => e.currentTarget.style.backgroundColor = "rgba(255,255,255,0.02)"}
                 onMouseOut={(e) => e.currentTarget.style.backgroundColor = "transparent"}>
               <td style={{ padding: "1rem" }}>#{t.id}</td>
-              <td style={{ padding: "1rem", fontWeight: "600" }}>${t.amount.toFixed(2)}</td>
-              <td style={{ padding: "1rem" }}>{t.nameOrig}</td>
+              <td style={{ padding: "1rem", fontWeight: "600" }}>{formatINR(t.amount)}</td>
+              <td style={{ padding: "1rem" }}>{t.sender_username || t.nameOrig}</td>
               <td style={{ padding: "1rem" }}>{t.nameDest}</td>
               <td style={{ padding: "1rem", color: "var(--text-muted)", fontSize: "0.875rem" }}>
                 {new Date(t.timestamp).toLocaleString()}
@@ -60,7 +111,26 @@ export default function TransactionTable({ transactions, onActionComplete, hideR
                 </td>
               )}
               <td style={{ padding: "1rem", textAlign: "right" }}>
-                {(t.risk_tier === "HIGH" || t.risk_score >= 71 || t.isFlaggedFraud === 1) && t.isFraud === 0 ? (
+                {showStatusColumn ? (() => {
+                  const s = getStatusDisplay(t);
+                  return (
+                    <span style={{
+                      padding: "4px 10px",
+                      borderRadius: "12px",
+                      fontSize: "0.75rem",
+                      fontWeight: "700",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      letterSpacing: "0.03em",
+                      color: s.color,
+                      backgroundColor: s.backgroundColor,
+                      border: s.border,
+                    }}>
+                      {s.label}
+                    </span>
+                  );
+                })() : (t.risk_tier === "HIGH" || t.risk_score >= 71 || t.isFlaggedFraud === 1) && t.isFraud === 0 ? (
                   <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
                     <button
                       onClick={() => handleAction(t.id, "confirm-fraud")}
