@@ -10,6 +10,7 @@ Will contain:
 
 from typing import Any, Dict, Optional
 import pandas as pd
+from sqlalchemy import and_, or_
 from models.db_models import SessionLocal, Transaction
 from models.ml_model import predict
 from services.risk_scorer import score_transaction
@@ -18,7 +19,7 @@ from services.risk_scorer import score_transaction
 def _fetch_originator_history(
     transaction: Dict[str, Any],
 ) -> Optional[pd.DataFrame]:
-    """Fetch past transactions (step <= current step) for the originator from DB."""
+    """Fetch past or earlier same-step transactions (step <= current step) for the originator from DB."""
     name_orig = transaction.get("nameOrig")
     if not name_orig:
         return None
@@ -32,11 +33,17 @@ def _fetch_originator_history(
             Transaction.nameOrig,
         ).filter(
             Transaction.nameOrig == name_orig,
-            Transaction.step <= current_step,
         )
         txn_id = transaction.get("id")
         if txn_id is not None:
-            query = query.filter(Transaction.id != txn_id)
+            query = query.filter(
+                or_(
+                    Transaction.step < current_step,
+                    and_(Transaction.step == current_step, Transaction.id < txn_id),
+                )
+            )
+        else:
+            query = query.filter(Transaction.step <= current_step)
 
         rows = query.order_by(Transaction.step.asc(), Transaction.id.asc()).all()
         if not rows:

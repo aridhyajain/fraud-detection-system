@@ -18,7 +18,7 @@ backend/saved_models/
 frontend/node_modules/
 
 # Dataset
-backend/data/dataset.csv
+backend/data/*.csv
 
 # OS files
 .DS_Store

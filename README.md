@@ -124,17 +124,14 @@ fraud-detection/
    ```bash
    python seed.py
    ```
-6. Generate the synthetic training dataset (saves to `data/dataset.csv`):
-   ```bash
-   python data/generate_dataset.py
-   ```
+6. Download the PaySim dataset from Kaggle (**"Synthetic Financial Datasets For Fraud Detection"**) and save it as `backend/data/paysim.csv`.
 7. Train the ML ensemble model (saves to `saved_models/`):
    ```bash
    python train_model.py
    ```
    Optionally, override defaults:
    ```bash
-   python train_model.py --csv data/dataset.csv --smote-ratio 0.3 --test-size 0.2
+   python train_model.py --csv data/paysim.csv --sample-frac 0.1 --smote-ratio 0.3 --test-size 0.2
    ```
 8. Start the FastAPI server:
    ```bash
@@ -159,7 +156,8 @@ fraud-detection/
 
 * The JWT access token is stored in the browser's localStorage, which is convenient for development but exposed to XSS. A production deployment should use httpOnly cookies instead.
 * The seed script creates a demo admin account with a weak password. Change it before deploying anywhere public.
-* The dataset is synthetic, so model performance numbers don't reflect real-world fraud detection.
+* PaySim customers rarely make more than one transaction, so per-user history features are mostly constant in training.
+* The PaySim dataset itself is simulated mobile-money data, so model performance numbers may differ from production banking traffic.
 
 ## License
 Academic project. All rights reserved.

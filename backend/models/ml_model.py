@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,9 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
+    average_precision_score,
     classification_report,
+    confusion_matrix,
     f1_score,
     precision_score,
     recall_score,
@@ -50,7 +53,8 @@ from preprocessing.imbalance_handler import (
 
 # ── Paths ───────────────────────────────────────────────────────
 _BASE_DIR = Path(__file__).resolve().parent.parent          # backend/
-_DATA_PATH = _BASE_DIR / "data" / "dataset.csv"
+_DATA_PATH = _BASE_DIR / "data" / "paysim.csv"
+_FEEDBACK_PATH = _BASE_DIR / "data" / "feedback_labels.csv"
 _MODEL_DIR = _BASE_DIR / "saved_models"
 
 
@@ -66,7 +70,7 @@ class EnsembleModel:
     ─────
     # Training
     model = EnsembleModel()
-    model.train()                      # reads dataset.csv, engineers features, trains
+    model.train()                      # reads paysim.csv, engineers features, trains
     model.save()                       # persists to disk
 
     # Inference
@@ -78,6 +82,7 @@ class EnsembleModel:
         self.xgb: XGBClassifier | None = None
         self.rf: RandomForestClassifier | None = None
         self.metadata: dict[str, Any] = {}
+        self.metrics_report: dict[str, Any] = {}
         self._is_trained = False
 
     # ── Training ────────────────────────────────────────────
@@ -89,18 +94,51 @@ class EnsembleModel:
         xgb_weight: float = 0.6,
         rf_weight: float = 0.4,
         random_state: int = 42,
+        sample_frac: float = 0.1,
+        feedback_path: str | Path | None = None,
     ) -> dict[str, Any]:
         """
         End-to-end training pipeline:
-        1. Load CSV  →  2. Feature engineering  →  3. SMOTE
+        1. Load CSV (+ sample + merge feedback)  →  2. Feature engineering  →  3. SMOTE
         4. Train XGBoost + RF  →  5. Evaluate on held-out test set
 
         Returns a metrics dictionary.
         """
+        if not (0.0 < sample_frac <= 1.0):
+            raise ValueError(f"sample_frac must be in (0, 1], got {sample_frac}")
+
+        t_start = time.perf_counter()
         csv_path = Path(csv_path) if csv_path else _DATA_PATH
         print(f"[Train] Loading data from {csv_path} ...")
         raw_df = pd.read_csv(csv_path)
-        print(f"[Train] Raw rows: {len(raw_df):,}")
+        raw_rows_loaded = len(raw_df)
+        print(f"[Train] Raw rows: {raw_rows_loaded:,}")
+
+        if sample_frac < 1.0:
+            raw_df = raw_df.sample(frac=sample_frac, random_state=random_state).reset_index(drop=True)
+            print(
+                f"[Train] Uniform sample (frac={sample_frac}, seed={random_state}): "
+                f"rows={len(raw_df):,}, fraud={int(raw_df['isFraud'].sum()):,}, "
+                f"fraud_rate={raw_df['isFraud'].mean():.6f}"
+            )
+        sampled_rows = len(raw_df)
+
+        # Merge feedback labels if present
+        fb_path = Path(feedback_path) if feedback_path else _FEEDBACK_PATH
+        feedback_rows_merged = 0
+        if fb_path.exists() and fb_path.resolve() != csv_path.resolve() and fb_path.stat().st_size > 0:
+            fb_df = pd.read_csv(fb_path)
+            if len(fb_df) > 0:
+                fb_df = fb_df.dropna(subset=["step", "isFraud"]).copy()
+                fb_df["step"] = pd.to_numeric(fb_df["step"], errors="coerce")
+                fb_df = fb_df[fb_df["step"].notna() & (fb_df["step"] >= 1)].copy()
+                fb_df["step"] = fb_df["step"].astype(int)
+                fb_df["isFraud"] = fb_df["isFraud"].astype(int)
+                if len(fb_df) > 0:
+                    fb_df = fb_df.reindex(columns=raw_df.columns)
+                    raw_df = pd.concat([raw_df, fb_df], ignore_index=True)
+                    feedback_rows_merged = len(fb_df)
+                    print(f"[Train] Merged {feedback_rows_merged:,} feedback rows from {fb_path}")
 
         # Feature engineering
         print("[Train] Engineering features ...")
@@ -132,13 +170,19 @@ class EnsembleModel:
         test_steps = steps[test_mask]
         train_fraud = int(y_train.sum())
         test_fraud = int(y_test.sum())
+        train_fraud_rate = float(train_fraud / len(y_train)) if len(y_train) else 0.0
+        test_fraud_rate = float(test_fraud / len(y_test)) if len(y_test) else 0.0
 
+        print(f"[Train] Chronological split at step <= {cutoff_step}")
         print(
-            f"[Train] Chronological split at step <= {cutoff_step} — "
-            f"train: steps {int(train_steps.min())}-{int(train_steps.max())}, "
-            f"rows={len(y_train):,}, fraud={train_fraud:,} | "
-            f"test: steps {int(test_steps.min())}-{int(test_steps.max())}, "
-            f"rows={len(y_test):,}, fraud={test_fraud:,}"
+            f"  Train -> steps: {int(train_steps.min())}-{int(train_steps.max())} | "
+            f"rows: {len(y_train):,} | fraud: {train_fraud:,} | "
+            f"fraud_rate: {train_fraud_rate:.6f} ({train_fraud_rate * 100:.4f}%)"
+        )
+        print(
+            f"  Test  -> steps: {int(test_steps.min())}-{int(test_steps.max())} | "
+            f"rows: {len(y_test):,} | fraud: {test_fraud:,} | "
+            f"fraud_rate: {test_fraud_rate:.6f} ({test_fraud_rate * 100:.4f}%)"
         )
         if test_fraud < 50:
             print(
@@ -195,21 +239,87 @@ class EnsembleModel:
         print("[Train] Evaluating ensemble ...")
         metrics = self._evaluate(X_test, y_test, xgb_weight, rf_weight)
 
+        # Feature importances (weighted ensemble average)
+        xgb_imp = self.xgb.feature_importances_
+        rf_imp = self.rf.feature_importances_
+        ens_imp = xgb_weight * xgb_imp + rf_weight * rf_imp
+        feature_importances = sorted(
+            [
+                {
+                    "feature": feat,
+                    "importance": round(float(e_i), 6),
+                    "xgb_importance": round(float(x_i), 6),
+                    "rf_importance": round(float(r_i), 6),
+                }
+                for feat, e_i, x_i, r_i in zip(FEATURE_COLUMNS, ens_imp, xgb_imp, rf_imp)
+            ],
+            key=lambda d: d["importance"],
+            reverse=True,
+        )
+
+        print("\n[Train] Top 10 Feature Importances:")
+        for idx, item in enumerate(feature_importances[:10], start=1):
+            print(
+                f"  {idx:2d}. {item['feature']:<24s} "
+                f"ens={item['importance']:.6f}  xgb={item['xgb_importance']:.6f}  rf={item['rf_importance']:.6f}"
+            )
+
+        training_time = round(time.perf_counter() - t_start, 2)
+        trained_at = datetime.now(timezone.utc).isoformat()
+
         # Store metadata
         self.metadata = {
-            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "trained_at": trained_at,
             "dataset": str(csv_path.name),
             "total_rows": int(len(raw_df)),
             "train_rows": int(len(y_train_res)),
             "test_rows": int(len(y_test)),
+            "sample_frac": sample_frac,
+            "random_state": random_state,
             "smote_ratio": smote_ratio,
             "xgb_weight": xgb_weight,
             "rf_weight": rf_weight,
             "feature_columns": FEATURE_COLUMNS,
             "metrics": metrics,
         }
+        self.metrics_report = {
+            "trained_at": trained_at,
+            "dataset": str(csv_path.name),
+            "training_time_seconds": training_time,
+            "sample_settings": {
+                "sample_frac": sample_frac,
+                "random_state": random_state,
+                "test_size": test_size,
+                "smote_ratio": smote_ratio,
+                "xgb_weight": xgb_weight,
+                "rf_weight": rf_weight,
+                "raw_rows_loaded": int(raw_rows_loaded),
+                "sampled_rows": int(sampled_rows),
+                "feedback_rows_merged": int(feedback_rows_merged),
+                "total_rows": int(len(raw_df)),
+                "cutoff_step": cutoff_step,
+            },
+            "split": {
+                "train": {
+                    "step_range": [int(train_steps.min()), int(train_steps.max())],
+                    "rows": int(len(y_train)),
+                    "rows_after_smote": int(len(y_train_res)),
+                    "fraud_count": train_fraud,
+                    "fraud_rate": round(train_fraud_rate, 6),
+                },
+                "test": {
+                    "step_range": [int(test_steps.min()), int(test_steps.max())],
+                    "rows": int(len(y_test)),
+                    "fraud_count": test_fraud,
+                    "fraud_rate": round(test_fraud_rate, 6),
+                },
+            },
+            "metrics": metrics,
+            "feature_columns": FEATURE_COLUMNS,
+            "feature_importances": feature_importances,
+        }
         self._is_trained = True
-        print("[Train] Done OK")
+        print(f"[Train] Done OK ({training_time:.2f}s)")
         return metrics
 
     # ── Prediction ──────────────────────────────────────────
@@ -276,13 +386,17 @@ class EnsembleModel:
         xgb_path = d / "xgboost_model.json"
         rf_path = d / "random_forest.joblib"
         meta_path = d / "ensemble_metadata.json"
+        metrics_path = d / "metrics.json"
 
         self.xgb.save_model(str(xgb_path))
         joblib.dump(self.rf, str(rf_path))
         with open(meta_path, "w") as f:
             json.dump(self.metadata, f, indent=2)
+        if self.metrics_report:
+            with open(metrics_path, "w") as f:
+                json.dump(self.metrics_report, f, indent=2)
 
-        print(f"[Save] Models saved to {d}")
+        print(f"[Save] Models and metrics saved to {d}")
         return d
 
     @classmethod
@@ -333,24 +447,39 @@ class EnsembleModel:
         # Threshold at 0.5
         y_pred = (ensemble_probs >= 0.5).astype(int)
 
+        cm = confusion_matrix(y_test, y_pred, labels=[0, 1])
+        tn, fp, fn, tp = (int(v) for v in cm.ravel())
+        test_fraud_rate = float(np.mean(y_test)) if len(y_test) else 0.0
+
         metrics = {
             "roc_auc": round(float(roc_auc_score(y_test, ensemble_probs)), 4),
-            "f1": round(float(f1_score(y_test, y_pred)), 4),
-            "precision": round(float(precision_score(y_test, y_pred)), 4),
-            "recall": round(float(recall_score(y_test, y_pred)), 4),
+            "pr_auc": round(float(average_precision_score(y_test, ensemble_probs)), 4),
+            "test_fraud_rate": round(test_fraud_rate, 6),
+            "threshold": 0.5,
+            "precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
+            "f1": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+            "confusion_matrix": cm.tolist(),
+            "confusion_matrix_breakdown": {"tn": tn, "fp": fp, "fn": fn, "tp": tp},
         }
 
-        # Per-model AUC for comparison
+        # Per-model AUC / PR-AUC for comparison
         metrics["xgb_auc"] = round(float(roc_auc_score(y_test, xgb_probs)), 4)
         metrics["rf_auc"] = round(float(roc_auc_score(y_test, rf_probs)), 4)
+        metrics["xgb_pr_auc"] = round(float(average_precision_score(y_test, xgb_probs)), 4)
+        metrics["rf_pr_auc"] = round(float(average_precision_score(y_test, rf_probs)), 4)
 
-        print(f"\n{'='*50}")
-        print(f"  Ensemble AUC:  {metrics['roc_auc']}")
-        print(f"  XGBoost AUC:   {metrics['xgb_auc']}")
-        print(f"  RandomForest:  {metrics['rf_auc']}")
-        print(f"  F1: {metrics['f1']}  Prec: {metrics['precision']}  Rec: {metrics['recall']}")
-        print(f"{'='*50}")
-        print(classification_report(y_test, y_pred, target_names=["Legit", "Fraud"]))
+        print(f"\n{'='*55}")
+        print(f"  Ensemble ROC-AUC:  {metrics['roc_auc']}")
+        print(f"  Ensemble PR-AUC:   {metrics['pr_auc']}  (random baseline = {test_fraud_rate:.6f})")
+        print(f"  XGBoost  ROC-AUC:  {metrics['xgb_auc']}  |  PR-AUC: {metrics['xgb_pr_auc']}")
+        print(f"  RF       ROC-AUC:  {metrics['rf_auc']}  |  PR-AUC: {metrics['rf_pr_auc']}")
+        print(f"  Threshold 0.5 -> F1: {metrics['f1']}  Prec: {metrics['precision']}  Rec: {metrics['recall']}")
+        print(f"  Confusion Matrix (rows=actual [0,1], cols=pred [0,1]):")
+        print(f"    [[TN={tn:,}, FP={fp:,}],")
+        print(f"     [FN={fn:,}, TP={tp:,}]]")
+        print(f"{'='*55}")
+        print(classification_report(y_test, y_pred, target_names=["Legit", "Fraud"], zero_division=0))
 
         return metrics
 
@@ -391,7 +520,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Train fraud detection ensemble")
     parser.add_argument("--csv", type=str, default=None,
-                        help="Path to PaySim CSV (default: backend/data/dataset.csv)")
+                        help="Path to PaySim CSV (default: backend/data/paysim.csv)")
+    parser.add_argument("--sample-frac", type=float, default=0.1)
     parser.add_argument("--smote-ratio", type=float, default=0.3)
     parser.add_argument("--test-size", type=float, default=0.2)
     parser.add_argument("--output", type=str, default=None,
@@ -403,5 +533,6 @@ if __name__ == "__main__":
         csv_path=args.csv,
         smote_ratio=args.smote_ratio,
         test_size=args.test_size,
+        sample_frac=args.sample_frac,
     )
     ensemble.save(model_dir=args.output)

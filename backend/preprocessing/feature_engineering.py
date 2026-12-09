@@ -1,20 +1,25 @@
 """
 Feature Engineering Module
 ══════════════════════════
-Derives ML-ready features from raw PaySim transaction data.
+Derives ML-ready features from raw PaySim transaction data using only
+information available at payment submission time.
 
 PaySim columns
 ──────────────
 step, type, amount, nameOrig, oldbalanceOrg, newbalanceOrig,
 nameDest, oldbalanceDest, newbalanceDest, isFraud, isFlaggedFraud
 
+Note: Post-transaction balances (newbalanceOrig, newbalanceDest), receiver
+balances (oldbalanceDest), oldbalanceOrg (unavailable on live path), and
+isFlaggedFraud are intentionally excluded from ML features.
+
 Engineered feature groups
 ─────────────────────────
-1. Transaction velocity   – count of txns by the same originator in 1 hr / 24 hr
-2. Time-based             – hour of day, day of week, is_weekend
-3. Amount deviation       – z-score relative to user's historical average
-4. Account age            – how many steps (hours) since first txn by originator
-5. Balance anomaly flags  – discrepancies in pre/post balances (proxy for location anomaly)
+1. Amount                 – raw amount and log1p(amount)
+2. Transaction velocity   – count of txns by the same originator in 1 hr / 24 hr
+3. Time-based             – hour of day, day of week, is_weekend
+4. Amount deviation       – z-score and ratio relative to user's historical average
+5. Account age            – how many steps (hours) since first txn by originator
 6. Transaction type       – one-hot encoded
 """
 
@@ -26,13 +31,9 @@ import pandas as pd
 
 # ── Feature column list (defines model input order) ─────────────
 FEATURE_COLUMNS: list[str] = [
-    # Amount & balance
+    # Amount
     "amount",
     "amount_log",
-    "balance_delta_orig",
-    "balance_delta_dest",
-    "balance_error_orig",
-    "balance_error_dest",
     # Velocity
     "velocity_1h",
     "velocity_24h",
@@ -70,21 +71,10 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     # ── Normalise type names (sometimes contain hyphens) ────
     data["type"] = data["type"].str.replace("-", "_").str.upper()
 
-    # ── 1. Amount & balance features ────────────────────────
+    # ── 1. Amount features ──────────────────────────────────
     data["amount_log"] = np.log1p(data["amount"])
-    data["balance_delta_orig"] = data["newbalanceOrig"] - data["oldbalanceOrg"]
-    data["balance_delta_dest"] = data["newbalanceDest"] - data["oldbalanceDest"]
 
-    # Balance error: expected new = old - amount (orig) / old + amount (dest)
-    # Deviation from this expectation is a strong fraud signal.
-    data["balance_error_orig"] = (
-        data["oldbalanceOrg"] - data["amount"] - data["newbalanceOrig"]
-    )
-    data["balance_error_dest"] = (
-        data["oldbalanceDest"] + data["amount"] - data["newbalanceDest"]
-    )
-
-    # ── 2. Transaction velocity ─────────────────────────────
+    # ── 2. Transaction velocity (time-based step windows) ───
     data = _add_velocity_features(data)
 
     # ── 3. Time-based features ──────────────────────────────
@@ -126,7 +116,8 @@ def extract_single_transaction_features(
     optionally a DataFrame of the originator's recent history, return
     a 1-D numpy feature vector matching FEATURE_COLUMNS order.
 
-    If *history_df* is None, velocity / deviation features default to 0.
+    If *history_df* is None, velocity defaults to 1.0 (current txn)
+    and deviation / account age features default to 0.0.
     """
     f: dict[str, float] = {}
 
@@ -134,34 +125,30 @@ def extract_single_transaction_features(
     f["amount"] = amount
     f["amount_log"] = np.log1p(amount)
 
-    old_bo = float(txn.get("oldbalanceOrg", 0))
-    new_bo = float(txn.get("newbalanceOrig", 0))
-    old_bd = float(txn.get("oldbalanceDest", 0))
-    new_bd = float(txn.get("newbalanceDest", 0))
-
-    f["balance_delta_orig"] = new_bo - old_bo
-    f["balance_delta_dest"] = new_bd - old_bd
-    f["balance_error_orig"] = old_bo - amount - new_bo
-    f["balance_error_dest"] = old_bd + amount - new_bd
-
     step = int(txn.get("step", 0))
     f["hour_of_day"] = step % 24
     f["day_of_week"] = (step // 24) % 7
     f["is_weekend"] = 1.0 if f["day_of_week"] >= 5 else 0.0
 
-    # Velocity & deviation from user's past transactions only (step <= current step)
+    # Velocity & deviation from user's past or same-step transactions only
     past_df = None
     if history_df is not None and len(history_df) > 0:
         mask = history_df["step"] <= step
         name_orig = txn.get("nameOrig")
         if name_orig is not None and "nameOrig" in history_df.columns:
             mask = mask & (history_df["nameOrig"] == name_orig)
+        txn_id = txn.get("id")
+        if txn_id is not None and "id" in history_df.columns:
+            mask = mask & (history_df["id"] != txn_id)
         past_df = history_df.loc[mask]
 
     if past_df is not None and len(past_df) > 0:
-        # Match _add_velocity_features: rolling row-count windows (2 and 25) including current txn
-        f["velocity_1h"] = float(min(len(past_df) + 1, 2))
-        f["velocity_24h"] = float(min(len(past_df) + 1, 25))
+        # Time-based windows: (step - 1, step] and (step - 24, step], plus current txn
+        past_steps = past_df["step"]
+        in_1h = int(((past_steps > step - 1) & (past_steps <= step)).sum())
+        in_24h = int(((past_steps > step - 24) & (past_steps <= step)).sum())
+        f["velocity_1h"] = float(in_1h + 1)
+        f["velocity_24h"] = float(in_24h + 1)
 
         avg = float(past_df["amount"].mean())
         std = float(past_df["amount"].std())
@@ -191,25 +178,53 @@ def extract_single_transaction_features(
 # ═══════════════════════════════════════════════════════════════
 
 def _add_velocity_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Count of transactions by the same originator within 1h and 24h windows."""
+    """
+    Count of transactions by the same originator with step in
+    (current_step - 1, current_step] and (current_step - 24, current_step],
+    including the current transaction and only past or same-step rows.
+    """
     df = df.sort_values(["nameOrig", "step"], kind="mergesort")
 
-    # Rolling count within time window (step-based, 1 step = 1 hour)
-    vel_1h = (
-        df.groupby("nameOrig")
-        .rolling(window=2, on="step", min_periods=1)["step"]
-        .count()
-        .reset_index(level=0, drop=True)
-    )
-    vel_24h = (
-        df.groupby("nameOrig")
-        .rolling(window=25, on="step", min_periods=1)["step"]
-        .count()
-        .reset_index(level=0, drop=True)
-    )
+    vel_1h = np.ones(len(df), dtype=np.float64)
+    vel_24h = np.ones(len(df), dtype=np.float64)
 
-    df["velocity_1h"] = vel_1h.values
-    df["velocity_24h"] = vel_24h.values
+    dup_mask = df["nameOrig"].duplicated(keep=False).to_numpy()
+    if np.any(dup_mask):
+        dup_positions = np.flatnonzero(dup_mask)
+        dup_sub = df.iloc[dup_positions]
+        # Preserve contiguous slices per nameOrig since df is sorted by nameOrig
+        names = dup_sub["nameOrig"].to_numpy()
+        steps = dup_sub["step"].to_numpy()
+
+        n = len(steps)
+        sub_v1 = np.ones(n, dtype=np.float64)
+        sub_v24 = np.ones(n, dtype=np.float64)
+
+        start = 0
+        while start < n:
+            end = start + 1
+            orig = names[start]
+            while end < n and names[end] == orig:
+                end += 1
+
+            left_1h = start
+            left_24h = start
+            for i in range(start, end):
+                cur = steps[i]
+                while steps[left_1h] <= cur - 1:
+                    left_1h += 1
+                while steps[left_24h] <= cur - 24:
+                    left_24h += 1
+                sub_v1[i] = float(i - left_1h + 1)
+                sub_v24[i] = float(i - left_24h + 1)
+
+            start = end
+
+        vel_1h[dup_positions] = sub_v1
+        vel_24h[dup_positions] = sub_v24
+
+    df["velocity_1h"] = vel_1h
+    df["velocity_24h"] = vel_24h
     return df
 
 

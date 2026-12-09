@@ -35,8 +35,9 @@ def retrain_model_task():
         new_data = []
         for txn in txns:
             label = label_dict[txn.id]
+            step_val = max(1, int(txn.step)) if txn.step is not None else 1
             new_data.append({
-                "step": txn.step,
+                "step": step_val,
                 "type": txn.type,
                 "amount": txn.amount,
                 "nameOrig": txn.nameOrig,
@@ -51,25 +52,31 @@ def retrain_model_task():
             
         if not new_data:
             return
-            
-        new_df = pd.DataFrame(new_data)
+
+        feedback_columns = [
+            "step", "type", "amount", "nameOrig",
+            "oldbalanceOrg", "newbalanceOrig",
+            "nameDest", "oldbalanceDest", "newbalanceDest",
+            "isFraud", "isFlaggedFraud",
+        ]
+        new_df = pd.DataFrame(new_data, columns=feedback_columns)
         
-        # Load original dataset
+        # Append to separate feedback_labels.csv (do not mutate paysim.csv or dataset.csv)
         base_dir = Path(__file__).resolve().parent.parent
-        data_path = base_dir / "data" / "dataset.csv"
+        feedback_path = base_dir / "data" / "feedback_labels.csv"
         
-        if data_path.exists():
-            original_df = pd.read_csv(data_path)
-            combined_df = pd.concat([original_df, new_df], ignore_index=True)
+        if feedback_path.exists() and feedback_path.stat().st_size > 0:
+            existing_df = pd.read_csv(feedback_path)
+            combined_feedback_df = pd.concat([existing_df, new_df], ignore_index=True)
         else:
-            combined_df = new_df
-            
-        # Overwrite dataset
-        combined_df.to_csv(data_path, index=False)
+            combined_feedback_df = new_df
+
+        combined_feedback_df = combined_feedback_df.reindex(columns=feedback_columns)
+        combined_feedback_df.to_csv(feedback_path, index=False)
         
-        # Trigger retraining
+        # Trigger retraining (merges PaySim sample with feedback_labels.csv)
         ensemble = ml_model.EnsembleModel()
-        ensemble.train(csv_path=data_path)
+        ensemble.train()
         ensemble.save()
         
         # Reload model into memory

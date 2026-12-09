@@ -1,3 +1,6 @@
+# NOTE: Labels in this synthetic generator are rule-based and intended for demos only.
+# For real model training, use the PaySim dataset at backend/data/paysim.csv.
+
 import pandas as pd
 import numpy as np
 import random
