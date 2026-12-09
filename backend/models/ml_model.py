@@ -35,7 +35,6 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import train_test_split
 from xgboost import XGBClassifier
 
 from preprocessing.feature_engineering import (
@@ -110,13 +109,42 @@ class EnsembleModel:
 
         X = feat_df[FEATURE_COLUMNS].values.astype(np.float32)
         y = feat_df["isFraud"].values.astype(np.int32)
+        steps = raw_df.loc[feat_df.index, "step"].values
 
-        # Train / test split (stratified)
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=test_size,
-            stratify=y, random_state=random_state,
+        # Chronological train / test split on step (no step value in both sets)
+        unique_steps = np.sort(np.unique(steps))
+        if len(unique_steps) < 2:
+            raise ValueError("Need at least 2 distinct step values for a chronological split.")
+
+        target_train_rows = (1.0 - test_size) * len(steps)
+        candidates = unique_steps[:-1]
+        cutoff_step = int(
+            min(candidates, key=lambda s: abs(int(np.sum(steps <= s)) - target_train_rows))
         )
-        print(f"[Train] Split — train: {len(y_train):,}  test: {len(y_test):,}")
+
+        train_mask = steps <= cutoff_step
+        test_mask = steps > cutoff_step
+
+        X_train, y_train = X[train_mask], y[train_mask]
+        X_test, y_test = X[test_mask], y[test_mask]
+
+        train_steps = steps[train_mask]
+        test_steps = steps[test_mask]
+        train_fraud = int(y_train.sum())
+        test_fraud = int(y_test.sum())
+
+        print(
+            f"[Train] Chronological split at step <= {cutoff_step} — "
+            f"train: steps {int(train_steps.min())}-{int(train_steps.max())}, "
+            f"rows={len(y_train):,}, fraud={train_fraud:,} | "
+            f"test: steps {int(test_steps.min())}-{int(test_steps.max())}, "
+            f"rows={len(y_test):,}, fraud={test_fraud:,}"
+        )
+        if test_fraud < 50:
+            print(
+                f"[Train] WARNING: Test set has fewer than 50 fraud cases ({test_fraud}). "
+                "Evaluation metrics may be unreliable."
+            )
 
         # Handle imbalance with SMOTE on train set only
         print("[Train] Applying SMOTE ...")
@@ -148,8 +176,6 @@ class EnsembleModel:
         )
         self.xgb.fit(
             X_train_res, y_train_res,
-            eval_set=[(X_test, y_test)],
-            verbose=False,
         )
 
         # ── Random Forest ──────────────────────────────────

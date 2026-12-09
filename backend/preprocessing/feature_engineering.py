@@ -149,21 +149,31 @@ def extract_single_transaction_features(
     f["day_of_week"] = (step // 24) % 7
     f["is_weekend"] = 1.0 if f["day_of_week"] >= 5 else 0.0
 
-    # Velocity & deviation from history
+    # Velocity & deviation from user's past transactions only (step <= current step)
+    past_df = None
     if history_df is not None and len(history_df) > 0:
-        recent_steps = history_df["step"]
-        f["velocity_1h"] = float((recent_steps >= step - 1).sum())
-        f["velocity_24h"] = float((recent_steps >= step - 24).sum())
+        mask = history_df["step"] <= step
+        name_orig = txn.get("nameOrig")
+        if name_orig is not None and "nameOrig" in history_df.columns:
+            mask = mask & (history_df["nameOrig"] == name_orig)
+        past_df = history_df.loc[mask]
 
-        avg = history_df["amount"].mean()
-        std = history_df["amount"].std()
-        f["amount_zscore"] = (amount - avg) / std if std > 0 else 0.0
-        f["amount_over_avg_ratio"] = amount / avg if avg > 0 else 0.0
+    if past_df is not None and len(past_df) > 0:
+        # Match _add_velocity_features: rolling row-count windows (2 and 25) including current txn
+        f["velocity_1h"] = float(min(len(past_df) + 1, 2))
+        f["velocity_24h"] = float(min(len(past_df) + 1, 25))
 
-        f["account_age_hours"] = float(step - history_df["step"].min())
+        avg = float(past_df["amount"].mean())
+        std = float(past_df["amount"].std())
+        zscore = (amount - avg) / std if (np.isfinite(std) and std > 0 and np.isfinite(avg)) else 0.0
+        ratio = amount / avg if (np.isfinite(avg) and avg > 0) else 0.0
+        f["amount_zscore"] = float(np.nan_to_num(zscore, nan=0.0, posinf=0.0, neginf=0.0))
+        f["amount_over_avg_ratio"] = float(np.nan_to_num(ratio, nan=0.0, posinf=0.0, neginf=0.0))
+
+        f["account_age_hours"] = float(max(0, step - int(past_df["step"].min())))
     else:
-        f["velocity_1h"] = 0.0
-        f["velocity_24h"] = 0.0
+        f["velocity_1h"] = 1.0
+        f["velocity_24h"] = 1.0
         f["amount_zscore"] = 0.0
         f["amount_over_avg_ratio"] = 0.0
         f["account_age_hours"] = 0.0
@@ -182,7 +192,7 @@ def extract_single_transaction_features(
 
 def _add_velocity_features(df: pd.DataFrame) -> pd.DataFrame:
     """Count of transactions by the same originator within 1h and 24h windows."""
-    df = df.sort_values(["nameOrig", "step"])
+    df = df.sort_values(["nameOrig", "step"], kind="mergesort")
 
     # Rolling count within time window (step-based, 1 step = 1 hour)
     vel_1h = (
@@ -204,23 +214,39 @@ def _add_velocity_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _add_amount_deviation(df: pd.DataFrame) -> pd.DataFrame:
-    """Z-score and ratio of current amount vs. user's historical average."""
-    user_stats = df.groupby("nameOrig")["amount"].agg(["mean", "std"])
-    user_stats.columns = ["user_avg", "user_std"]
-    user_stats["user_std"] = user_stats["user_std"].fillna(0)
+    """Z-score and ratio of current amount vs. user's earlier transactions."""
+    df = df.sort_values(["nameOrig", "step"], kind="mergesort")
 
-    df = df.merge(user_stats, left_on="nameOrig", right_index=True, how="left")
+    grouped = df.groupby("nameOrig", sort=False)["amount"]
+    prior_mean = (
+        grouped.expanding()
+        .mean()
+        .groupby(level=0, sort=False)
+        .shift(1)
+        .reset_index(level=0, drop=True)
+    )
+    prior_std = (
+        grouped.expanding()
+        .std()
+        .groupby(level=0, sort=False)
+        .shift(1)
+        .reset_index(level=0, drop=True)
+    )
 
-    df["amount_zscore"] = np.where(
-        df["user_std"] > 0,
-        (df["amount"] - df["user_avg"]) / df["user_std"],
+    valid_std = prior_std.notna() & np.isfinite(prior_std) & (prior_std > 0) & prior_mean.notna()
+    valid_mean = prior_mean.notna() & np.isfinite(prior_mean) & (prior_mean > 0)
+
+    zscore = np.where(
+        valid_std,
+        (df["amount"] - prior_mean) / prior_std,
         0.0,
     )
-    df["amount_over_avg_ratio"] = np.where(
-        df["user_avg"] > 0,
-        df["amount"] / df["user_avg"],
+    ratio = np.where(
+        valid_mean,
+        df["amount"] / prior_mean,
         0.0,
     )
 
-    df.drop(columns=["user_avg", "user_std"], inplace=True)
+    df["amount_zscore"] = np.nan_to_num(zscore, nan=0.0, posinf=0.0, neginf=0.0)
+    df["amount_over_avg_ratio"] = np.nan_to_num(ratio, nan=0.0, posinf=0.0, neginf=0.0)
     return df

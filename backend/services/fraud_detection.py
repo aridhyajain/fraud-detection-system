@@ -9,8 +9,44 @@ Will contain:
 """
 
 from typing import Any, Dict, Optional
+import pandas as pd
+from models.db_models import SessionLocal, Transaction
 from models.ml_model import predict
 from services.risk_scorer import score_transaction
+
+
+def _fetch_originator_history(
+    transaction: Dict[str, Any],
+) -> Optional[pd.DataFrame]:
+    """Fetch past transactions (step <= current step) for the originator from DB."""
+    name_orig = transaction.get("nameOrig")
+    if not name_orig:
+        return None
+
+    current_step = int(transaction.get("step", 0))
+    db = SessionLocal()
+    try:
+        query = db.query(
+            Transaction.step,
+            Transaction.amount,
+            Transaction.nameOrig,
+        ).filter(
+            Transaction.nameOrig == name_orig,
+            Transaction.step <= current_step,
+        )
+        txn_id = transaction.get("id")
+        if txn_id is not None:
+            query = query.filter(Transaction.id != txn_id)
+
+        rows = query.order_by(Transaction.step.asc(), Transaction.id.asc()).all()
+        if not rows:
+            return None
+        return pd.DataFrame(rows, columns=["step", "amount", "nameOrig"])
+    except Exception as exc:
+        print(f"[FraudDetection] History lookup failed for {name_orig}: {exc}")
+        return None
+    finally:
+        db.close()
 
 def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
@@ -42,15 +78,23 @@ def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any
         
     return None
 
-def run_ml_prediction(transaction: Dict[str, Any]) -> Dict[str, Any]:
-    """Invoke the ensemble ML model."""
-    prob = predict(transaction)
+def run_ml_prediction(
+    transaction: Dict[str, Any],
+    history_df: Optional[pd.DataFrame] = None,
+) -> Dict[str, Any]:
+    """Invoke the ensemble ML model with the originator's past transactions."""
+    if history_df is None:
+        history_df = _fetch_originator_history(transaction)
+    prob = predict(transaction, history_df=history_df)
     return score_transaction(prob, context=transaction)
 
-def detect(transaction: Dict[str, Any]) -> Dict[str, Any]:
+def detect(
+    transaction: Dict[str, Any],
+    history_df: Optional[pd.DataFrame] = None,
+) -> Dict[str, Any]:
     """Orchestrate rule filter + ML scoring."""
     rule_result = run_rule_based_filter(transaction)
     if rule_result is not None:
         return rule_result
         
-    return run_ml_prediction(transaction)
+    return run_ml_prediction(transaction, history_df=history_df)
