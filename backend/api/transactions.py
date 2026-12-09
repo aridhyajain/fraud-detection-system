@@ -37,7 +37,7 @@ class TransactionCreate(BaseModel):
     type: str
     amount: float
     nameOrig: Optional[str] = None
-    oldbalanceOrg: float
+    oldbalanceOrg: float = 0
     newbalanceOrig: float
     nameDest: str
     oldbalanceDest: float

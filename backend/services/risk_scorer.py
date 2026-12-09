@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from preprocessing.feature_engineering import normalize_transaction_type
+
 
 # ── Risk tier enum ──────────────────────────────────────────────
 class RiskTier(str, Enum):
@@ -162,7 +164,7 @@ class RiskScorer:
         if amount > 200_000:
             adjustment += 15
 
-        txn_type = str(context.get("type", "")).upper().replace("-", "_")
+        txn_type = normalize_transaction_type(context.get("type", ""))
         if txn_type in ("TRANSFER", "CASH_OUT"):
             adjustment += 10
 

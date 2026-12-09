@@ -67,7 +67,6 @@ export default function UserDashboard() {
       const payload = {
         type: "UPI",
         amount: numAmount,
-        oldbalanceOrg: 50000,
         newbalanceOrig: 50000 - numAmount,
         nameDest: receiver,
         oldbalanceDest: 0,

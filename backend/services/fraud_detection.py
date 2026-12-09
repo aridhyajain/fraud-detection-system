@@ -80,7 +80,7 @@ def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any
         return score_transaction(0.90, context=transaction)
         
     # 3. Complete drain of account (amount == oldbalanceOrg and amount is significant)
-    if amount > 0 and amount == oldbalanceOrg and amount > 10000:
+    if oldbalanceOrg > 0 and amount > 0 and amount == oldbalanceOrg and amount > 10000:
         return score_transaction(0.95, context=transaction)
         
     return None

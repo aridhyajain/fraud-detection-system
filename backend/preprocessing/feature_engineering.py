@@ -54,6 +54,17 @@ FEATURE_COLUMNS: list[str] = [
     "type_TRANSFER",
 ]
 
+# Live app transaction types mapped to PaySim equivalents
+TYPE_MAPPING: dict[str, str] = {
+    "UPI": "TRANSFER",
+}
+
+
+def normalize_transaction_type(txn_type: Any) -> str:
+    """Normalize a transaction type string and map live types (e.g. UPI) to PaySim types."""
+    normalized = str(txn_type or "").replace("-", "_").upper()
+    return TYPE_MAPPING.get(normalized, normalized)
+
 
 # ═══════════════════════════════════════════════════════════════
 # Batch feature engineering (for training on full DataFrame)
@@ -166,7 +177,7 @@ def extract_single_transaction_features(
         f["account_age_hours"] = 0.0
 
     # One-hot type
-    txn_type = str(txn.get("type", "")).replace("-", "_").upper()
+    txn_type = normalize_transaction_type(txn.get("type", ""))
     for t in ["CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"]:
         f[f"type_{t}"] = 1.0 if txn_type == t else 0.0
 
