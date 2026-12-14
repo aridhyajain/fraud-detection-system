@@ -12,8 +12,13 @@ from typing import Any, Dict, Optional
 import pandas as pd
 from sqlalchemy import and_, or_
 from models.db_models import SessionLocal, Transaction
-from models.ml_model import predict
-from services.risk_scorer import score_transaction
+from models.ml_model import predict, get_model_metadata
+from services.risk_scorer import score_rule_probability, score_transaction
+
+
+def _thresholds() -> dict[str, float]:
+    metadata = get_model_metadata()
+    return {"t_medium": float(metadata.get("t_medium", 0.02)), "t_high": float(metadata.get("t_high", 0.05))}
 
 
 def _fetch_originator_history(
@@ -68,20 +73,20 @@ def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any
     # 0. Medium risk rule: Moderate amount from a new account (< 30 days)
     account_age_days = transaction.get("account_age_days", transaction.get("account_age_hours", float("inf")) / 24.0)
     if 10000 <= amount <= 100000 and account_age_days < 30:
-        return score_transaction(0.60, context=transaction)
+        return score_rule_probability(0.60)
 
     # 1. Amount > threshold from a new account (or generally large amount)
     if amount > 200000:
-        return score_transaction(0.99, context=transaction)
+        return score_rule_probability(0.99)
         
     # 2. Transaction at unusual hour (PaySim 'step' is 1 hour, so step % 24 gives hour of day)
     hour = step % 24
     if hour >= 0 and hour <= 4 and amount > 50000:
-        return score_transaction(0.90, context=transaction)
+        return score_rule_probability(0.90)
         
     # 3. Complete drain of account (amount == oldbalanceOrg and amount is significant)
     if oldbalanceOrg > 0 and amount > 0 and amount == oldbalanceOrg and amount > 10000:
-        return score_transaction(0.95, context=transaction)
+        return score_rule_probability(0.95)
         
     return None
 
@@ -93,7 +98,7 @@ def run_ml_prediction(
     if history_df is None:
         history_df = _fetch_originator_history(transaction)
     prob = predict(transaction, history_df=history_df)
-    return score_transaction(prob, context=transaction)
+    return score_transaction(prob, context=transaction, thresholds=_thresholds())
 
 def detect(
     transaction: Dict[str, Any],

@@ -26,12 +26,16 @@ def main():
         "--csv", type=str, default=None,
         help="Path to PaySim CSV (default: backend/data/paysim.csv)",
     )
-    parser.add_argument("--sample-frac", type=float, default=0.1,
-                        help="Uniform random sample fraction of rows (default: 0.1)")
+    parser.add_argument("--sample-frac", type=float, default=1.0,
+                        help="Sample fraction for non-TRANSFER types; TRANSFER is always kept in full (default: 1.0)")
     parser.add_argument("--smote-ratio", type=float, default=0.3,
                         help="SMOTE sampling ratio (default: 0.3)")
     parser.add_argument("--test-size", type=float, default=0.2,
                         help="Test split fraction (default: 0.2)")
+    parser.add_argument("--high-alert-budget", type=float, default=0.01,
+                        help="Validation fraction assigned High (default: 0.01)")
+    parser.add_argument("--medium-or-above-budget", type=float, default=0.05,
+                        help="Validation fraction assigned Medium or High (default: 0.05)")
     parser.add_argument("--output", type=str, default=None,
                         help="Output dir for saved models (default: backend/saved_models/)")
     args = parser.parse_args()
@@ -47,13 +51,15 @@ def main():
         smote_ratio=args.smote_ratio,
         test_size=args.test_size,
         sample_frac=args.sample_frac,
+        high_alert_budget=args.high_alert_budget,
+        medium_or_above_budget=args.medium_or_above_budget,
     )
     save_dir = model.save(model_dir=args.output)
     elapsed = time.perf_counter() - t0
 
     print(f"\n[OK] Model saved to: {save_dir} (total time: {elapsed:.2f}s)")
     print(f"  ROC-AUC: {metrics['roc_auc']}  |  PR-AUC: {metrics['pr_auc']}  |  "
-          f"F1: {metrics['f1']}  |  Precision: {metrics['precision']}  |  Recall: {metrics['recall']}")
+          f"Brier: {metrics['brier_score']}  |  High alert rate: {metrics['t_high']['alert_rate']}")
 
 
 if __name__ == "__main__":

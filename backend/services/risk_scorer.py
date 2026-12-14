@@ -19,8 +19,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from preprocessing.feature_engineering import normalize_transaction_type
-
 
 # ── Risk tier enum ──────────────────────────────────────────────
 class RiskTier(str, Enum):
@@ -35,20 +33,22 @@ _DEFAULT_THRESHOLDS = {
     "medium_max": 70,
     # anything above medium_max → HIGH
 }
+LOW_MAX = _DEFAULT_THRESHOLDS["low_max"]
+MEDIUM_MAX = _DEFAULT_THRESHOLDS["medium_max"]
 
 
 # ── Structured result ──────────────────────────────────────────
 @dataclass
 class RiskResult:
     """Immutable result returned by the scorer."""
-    probability: float      # raw model output 0.0–1.0
+    probability: float      # calibrated model probability 0.0–1.0
     score: int              # mapped to 0–100
     tier: RiskTier          # Low / Medium / High
     recommended_action: str # human-readable next step
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "probability": round(self.probability, 6),
+            "probability": round(self.probability, 12),
             "score": self.score,
             "tier": self.tier.value,
             "recommended_action": self.recommended_action,
@@ -84,6 +84,7 @@ class RiskScorer:
         self,
         probability: float,
         context: dict[str, Any] | None = None,
+        thresholds: dict[str, float] | None = None,
     ) -> RiskResult:
         """
         Convert a fraud probability to a RiskResult.
@@ -99,7 +100,7 @@ class RiskScorer:
         RiskResult with score, tier, and recommended action.
         """
         # Map probability → 0-100 integer score
-        raw_score = self.calculate_risk_score(probability)
+        raw_score = self.calculate_risk_score(probability, thresholds)
 
         # Optionally adjust with business rules
         adjusted_score = raw_score
@@ -121,16 +122,24 @@ class RiskScorer:
 
     # ── Probability → 0-100 ─────────────────────────────────
     @staticmethod
-    def calculate_risk_score(probability: float) -> int:
+    def calculate_risk_score(probability: float, thresholds: dict[str, float] | None = None) -> int:
         """
         Map a raw probability [0.0, 1.0] to an integer score [0, 100].
 
-        Uses a slight sigmoid-style curve to spread mid-range values
-        while compressing extremes (most real fraud probabilities
-        cluster near 0 or 1).
+        Maps calibrated alert-budget thresholds onto the existing tier bands.
         """
         clamped = max(0.0, min(1.0, probability))
-        score = int(round(clamped * 100))
+        thresholds = thresholds or {"t_medium": 0.005, "t_high": 0.02}
+        t_medium = float(thresholds.get("t_medium", 0.005))
+        t_high = float(thresholds.get("t_high", 0.02))
+        if not (0 <= t_medium < t_high <= 1):
+            raise ValueError("Thresholds must satisfy 0 <= t_medium < t_high <= 1")
+        if clamped < t_medium:
+            score = round(LOW_MAX * clamped / t_medium) if t_medium else 0
+        elif clamped < t_high:
+            score = LOW_MAX + 1 + round((MEDIUM_MAX - LOW_MAX - 1) * (clamped - t_medium) / (t_high - t_medium))
+        else:
+            score = MEDIUM_MAX + 1 + round((100 - MEDIUM_MAX - 1) * (clamped - t_high) / (1 - t_high)) if t_high < 1 else MEDIUM_MAX + 1
         return max(0, min(100, score))
 
     # ── Score → tier ────────────────────────────────────────
@@ -141,6 +150,13 @@ class RiskScorer:
         if score <= self.medium_max:
             return RiskTier.MEDIUM
         return RiskTier.HIGH
+
+    def score_rule_probability(self, probability: float) -> RiskResult:
+        """Score a rule probability directly, bypassing calibration and model mapping."""
+        clamped = max(0.0, min(1.0, float(probability)))
+        score = int(round(clamped * 100))
+        tier = self.get_risk_tier(score)
+        return RiskResult(clamped, score, tier, self._recommended_action(tier))
 
     # ── Business rule adjustments ───────────────────────────
     def apply_business_rules(
@@ -154,19 +170,14 @@ class RiskScorer:
         Current rules
         ─────────────
         1. Very large amount (> 200,000)  → bump score by +15
-        2. High-risk transaction types (TRANSFER, CASH_OUT) → bump +10
-        3. New account (age < 24 hours)   → bump +10
-        4. Score is always clamped to [0, 100]
+        2. New account (age < 24 hours)   → bump +10
+        3. Score is always clamped to [0, 100]
         """
         adjustment = 0
 
         amount = context.get("amount", 0)
         if amount > 200_000:
             adjustment += 15
-
-        txn_type = normalize_transaction_type(context.get("type", ""))
-        if txn_type in ("TRANSFER", "CASH_OUT"):
-            adjustment += 10
 
         account_age = context.get("account_age_hours", float("inf"))
         if account_age < 24:
@@ -193,9 +204,9 @@ class RiskScorer:
 _scorer = RiskScorer()
 
 
-def calculate_risk_score(probability: float) -> int:
+def calculate_risk_score(probability: float, thresholds: dict[str, float] | None = None) -> int:
     """Map model probability to 0-100 score."""
-    return _scorer.calculate_risk_score(probability)
+    return _scorer.calculate_risk_score(probability, thresholds)
 
 
 def get_risk_tier(score: int) -> str:
@@ -206,9 +217,15 @@ def get_risk_tier(score: int) -> str:
 def score_transaction(
     probability: float,
     context: dict[str, Any] | None = None,
+    thresholds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
     Full scoring pipeline — returns a dict with score, tier, and action.
     This is the primary function called from the API layer.
     """
-    return _scorer.score(probability, context).to_dict()
+    return _scorer.score(probability, context, thresholds).to_dict()
+
+
+def score_rule_probability(probability: float) -> dict[str, Any]:
+    """Return rule-path output using direct probability-to-score conversion."""
+    return _scorer.score_rule_probability(probability).to_dict()

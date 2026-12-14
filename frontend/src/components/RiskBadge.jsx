@@ -15,8 +15,8 @@ export default function RiskBadge({ score = 0, tier = "Low" }) {
     transition: "all 0.3s ease"
   };
 
-  const isHigh = tier === "High" || score >= 80;
-  const isMedium = tier === "Medium" || (score >= 40 && score < 80);
+  const isHigh = tier === "High" || (tier !== "Medium" && score > 70);
+  const isMedium = tier === "Medium" || (tier !== "High" && score > 40 && score <= 70);
 
   if (isHigh) {
     badgeStyle.backgroundColor = "rgba(251, 113, 133, 0.15)";

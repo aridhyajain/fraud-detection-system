@@ -54,6 +54,21 @@ FEATURE_COLUMNS: list[str] = [
     "type_TRANSFER",
 ]
 
+TYPE_FEATURE_COLUMNS: tuple[str, ...] = (
+    "type_CASH_IN", "type_CASH_OUT", "type_DEBIT", "type_PAYMENT", "type_TRANSFER",
+)
+
+
+def feature_columns_for_types(training_types: list[str] | tuple[str, ...]) -> list[str]:
+    """Return model columns, omitting one-hot type flags that are constant in training."""
+    normalized = {normalize_transaction_type(value) for value in training_types}
+    variable_flags = {
+        f"type_{txn_type}" for txn_type in ("CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER")
+        if len(normalized) > 1 and txn_type in normalized
+    }
+    # A one-hot flag is non-constant only when both its type and another type occur.
+    return [column for column in FEATURE_COLUMNS if column not in TYPE_FEATURE_COLUMNS or column in variable_flags]
+
 # Live app transaction types mapped to PaySim equivalents
 TYPE_MAPPING: dict[str, str] = {
     "UPI": "TRANSFER",
@@ -121,6 +136,7 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
 def extract_single_transaction_features(
     txn: dict,
     history_df: pd.DataFrame | None = None,
+    feature_columns: list[str] | None = None,
 ) -> np.ndarray:
     """
     Given a single transaction dict (with PaySim column names) and
@@ -181,7 +197,8 @@ def extract_single_transaction_features(
     for t in ["CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"]:
         f[f"type_{t}"] = 1.0 if txn_type == t else 0.0
 
-    return np.array([f.get(c, 0.0) for c in FEATURE_COLUMNS], dtype=np.float64)
+    columns = feature_columns or FEATURE_COLUMNS
+    return np.array([f.get(c, 0.0) for c in columns], dtype=np.float64)
 
 
 # ═══════════════════════════════════════════════════════════════

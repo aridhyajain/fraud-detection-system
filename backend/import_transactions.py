@@ -40,6 +40,7 @@ if str(_BACKEND_DIR) not in sys.path:
 from models.db_models import SessionLocal, Transaction, init_db
 from models.ml_model import EnsembleModel
 from preprocessing.feature_engineering import engineer_features, FEATURE_COLUMNS
+from services.risk_scorer import calculate_risk_score, get_risk_tier
 
 # ── Paths ────────────────────────────────────────────────────────
 _DEFAULT_CSV = _BACKEND_DIR / "data" / "dataset.csv"
@@ -52,18 +53,12 @@ _DEFAULT_MODEL_DIR = _BACKEND_DIR / "saved_models"
 
 def score_to_risk_tier(score: int) -> str:
     """Convert 0-100 integer risk score to a labelled tier."""
-    if score >= 80:
-        return "CRITICAL"
-    if score >= 60:
-        return "HIGH"
-    if score >= 40:
-        return "MEDIUM"
-    return "LOW"
+    return get_risk_tier(score)
 
 
-def prob_to_risk_score(prob: float) -> int:
+def prob_to_risk_score(prob: float, thresholds: dict[str, float] | None = None) -> int:
     """Map a [0, 1] fraud probability to an integer 0-100 risk score."""
-    return int(round(min(max(prob * 100, 0), 100)))
+    return calculate_risk_score(prob, thresholds)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -78,7 +73,8 @@ def compute_risk_scores_batch(
     Run all engineered feature rows through the model in one shot.
     Returns a 1-D float array of fraud probabilities (same length as feat_df).
     """
-    X = feat_df[FEATURE_COLUMNS].values.astype(np.float32)
+    columns = model.metadata.get("feature_columns", FEATURE_COLUMNS)
+    X = feat_df[columns].values.astype(np.float32)
     return model.predict_batch(X)
 
 
@@ -142,7 +138,7 @@ def import_transactions(
         for i, (raw_row, feat_row, prob) in enumerate(
             zip(raw_df.itertuples(index=False), feat_df.itertuples(index=False), probs)
         ):
-            risk_score = prob_to_risk_score(float(prob))
+            risk_score = prob_to_risk_score(float(prob), model.metadata)
             risk_tier = score_to_risk_tier(risk_score)
             timestamp = start_ts + ts_delta * i
 

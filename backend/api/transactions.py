@@ -25,6 +25,7 @@ from services.fraud_detection import detect
 from services.actions import freeze_account, alert_customer
 from models.db_models import FraudLabel
 from config import get_settings
+from services.risk_scorer import MEDIUM_MAX
 
 router = APIRouter(prefix="/api/v1/transactions", tags=["Transactions"])
 settings = get_settings()
@@ -183,7 +184,7 @@ def get_all_transactions(
     txns = db.query(Transaction).all()
     for txn in txns:
         # Normalize badge to HIGH
-        if txn.risk_tier in ("High", "CRITICAL") or (txn.risk_score is not None and txn.risk_score > 70):
+        if txn.risk_tier in ("High", "CRITICAL") or (txn.risk_score is not None and txn.risk_score > MEDIUM_MAX):
             txn.risk_tier = "HIGH"
     return _attach_sender_usernames(db, txns)
 
