@@ -32,12 +32,12 @@ def main():
                         help="SMOTE sampling ratio (default: 0.3)")
     parser.add_argument("--test-size", type=float, default=0.2,
                         help="Test split fraction (default: 0.2)")
-    parser.add_argument("--high-alert-budget", type=float, default=0.01,
-                        help="Validation fraction assigned High (default: 0.01)")
     parser.add_argument("--medium-or-above-budget", type=float, default=0.05,
-                        help="Validation fraction assigned Medium or High (default: 0.05)")
+                        help="Validation fraction assigned Medium on the model path (default: 0.05)")
     parser.add_argument("--output", type=str, default=None,
                         help="Output dir for saved models (default: backend/saved_models/)")
+    parser.add_argument("--skip-selection", action="store_true",
+                        help="Fit XGBoost only and skip the temporary validation candidate selection run")
     args = parser.parse_args()
 
     print("=" * 60)
@@ -51,15 +51,15 @@ def main():
         smote_ratio=args.smote_ratio,
         test_size=args.test_size,
         sample_frac=args.sample_frac,
-        high_alert_budget=args.high_alert_budget,
         medium_or_above_budget=args.medium_or_above_budget,
+        select_model_candidates=not args.skip_selection,
     )
     save_dir = model.save(model_dir=args.output)
     elapsed = time.perf_counter() - t0
 
     print(f"\n[OK] Model saved to: {save_dir} (total time: {elapsed:.2f}s)")
     print(f"  ROC-AUC: {metrics['roc_auc']}  |  PR-AUC: {metrics['pr_auc']}  |  "
-          f"Brier: {metrics['brier_score']}  |  High alert rate: {metrics['t_high']['alert_rate']}")
+          f"Brier: {metrics['brier_score']}  |  Medium-or-above rate: {metrics['t_medium']['alert_rate']}")
 
 
 if __name__ == "__main__":

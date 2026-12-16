@@ -17,7 +17,7 @@ Engineered feature groups
 ─────────────────────────
 1. Amount                 – raw amount and log1p(amount)
 2. Transaction velocity   – count of txns by the same originator in 1 hr / 24 hr
-3. Time-based             – hour of day, day of week, is_weekend
+3. Time-based             – hour of day
 4. Amount deviation       – z-score and ratio relative to user's historical average
 5. Account age            – how many steps (hours) since first txn by originator
 6. Transaction type       – one-hot encoded
@@ -39,8 +39,6 @@ FEATURE_COLUMNS: list[str] = [
     "velocity_24h",
     # Time
     "hour_of_day",
-    "day_of_week",
-    "is_weekend",
     # Amount deviation
     "amount_zscore",
     "amount_over_avg_ratio",
@@ -105,8 +103,6 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
 
     # ── 3. Time-based features ──────────────────────────────
     data["hour_of_day"] = data["step"] % 24
-    data["day_of_week"] = (data["step"] // 24) % 7
-    data["is_weekend"] = (data["day_of_week"] >= 5).astype(int)
 
     # ── 4. Amount deviation from user average ───────────────
     data = _add_amount_deviation(data)
@@ -154,8 +150,6 @@ def extract_single_transaction_features(
 
     step = int(txn.get("step", 0))
     f["hour_of_day"] = step % 24
-    f["day_of_week"] = (step // 24) % 7
-    f["is_weekend"] = 1.0 if f["day_of_week"] >= 5 else 0.0
 
     # Velocity & deviation from user's past or same-step transactions only
     past_df = None

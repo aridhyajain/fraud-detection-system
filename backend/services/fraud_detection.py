@@ -15,10 +15,15 @@ from models.db_models import SessionLocal, Transaction
 from models.ml_model import predict, get_model_metadata
 from services.risk_scorer import score_rule_probability, score_transaction
 
+AMOUNT_RULE_THRESHOLD = 200000
+
 
 def _thresholds() -> dict[str, float]:
     metadata = get_model_metadata()
-    return {"t_medium": float(metadata.get("t_medium", 0.02)), "t_high": float(metadata.get("t_high", 0.05))}
+    return {
+        "t_medium": float(metadata.get("t_medium", 0.02)),
+        "validation_probability_max": float(metadata.get("validation_probability_max", 1.0)),
+    }
 
 
 def _fetch_originator_history(
@@ -76,7 +81,7 @@ def run_rule_based_filter(transaction: Dict[str, Any]) -> Optional[Dict[str, Any
         return score_rule_probability(0.60)
 
     # 1. Amount > threshold from a new account (or generally large amount)
-    if amount > 200000:
+    if amount > AMOUNT_RULE_THRESHOLD:
         return score_rule_probability(0.99)
         
     # 2. Transaction at unusual hour (PaySim 'step' is 1 hour, so step % 24 gives hour of day)

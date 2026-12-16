@@ -1,4 +1,6 @@
 import pandas as pd
+import subprocess
+import sys
 from sqlalchemy.orm import Session
 from models.db_models import FraudLabel, Transaction, SessionLocal
 import models.ml_model as ml_model
@@ -75,9 +77,13 @@ def retrain_model_task():
         combined_feedback_df.to_csv(feedback_path, index=False)
         
         # Trigger retraining (merges PaySim sample with feedback_labels.csv)
-        ensemble = ml_model.EnsembleModel()
-        ensemble.train()
-        ensemble.save()
+        base_dir = Path(__file__).resolve().parent.parent
+        subprocess.run(
+            [sys.executable, str(base_dir / "train_model.py"), "--skip-selection"],
+            cwd=base_dir,
+            check=True,
+        )
+        ensemble = ml_model.EnsembleModel.load()
         
         # Reload model into memory
         ml_model._model_instance = ensemble

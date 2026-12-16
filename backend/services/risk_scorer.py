@@ -102,20 +102,15 @@ class RiskScorer:
         # Map probability → 0-100 integer score
         raw_score = self.calculate_risk_score(probability, thresholds)
 
-        # Optionally adjust with business rules
-        adjusted_score = raw_score
-        if context:
-            adjusted_score = self.apply_business_rules(raw_score, context)
-
-        # Determine tier
-        tier = self.get_risk_tier(adjusted_score)
+        # High tier assignment belongs to fraud_detection's rule pre-filter.
+        tier = self.get_risk_tier(raw_score)
 
         # Recommended action per tier
         action = self._recommended_action(tier)
 
         return RiskResult(
             probability=probability,
-            score=adjusted_score,
+            score=raw_score,
             tier=tier,
             recommended_action=action,
         )
@@ -126,21 +121,21 @@ class RiskScorer:
         """
         Map a raw probability [0.0, 1.0] to an integer score [0, 100].
 
-        Maps calibrated alert-budget thresholds onto the existing tier bands.
+        Map the model path to Low/Medium only. High is reserved for rule scores.
         """
         clamped = max(0.0, min(1.0, probability))
-        thresholds = thresholds or {"t_medium": 0.005, "t_high": 0.02}
+        thresholds = thresholds or {"t_medium": 0.005, "validation_probability_max": 1.0}
         t_medium = float(thresholds.get("t_medium", 0.005))
-        t_high = float(thresholds.get("t_high", 0.02))
-        if not (0 <= t_medium < t_high <= 1):
-            raise ValueError("Thresholds must satisfy 0 <= t_medium < t_high <= 1")
+        validation_max = float(thresholds.get("validation_probability_max", 1.0))
+        if not (0 <= t_medium <= 1 and t_medium <= validation_max <= 1):
+            raise ValueError("Thresholds must satisfy 0 <= t_medium <= validation_probability_max <= 1")
         if clamped < t_medium:
             score = round(LOW_MAX * clamped / t_medium) if t_medium else 0
-        elif clamped < t_high:
-            score = LOW_MAX + 1 + round((MEDIUM_MAX - LOW_MAX - 1) * (clamped - t_medium) / (t_high - t_medium))
         else:
-            score = MEDIUM_MAX + 1 + round((100 - MEDIUM_MAX - 1) * (clamped - t_high) / (1 - t_high)) if t_high < 1 else MEDIUM_MAX + 1
-        return max(0, min(100, score))
+            span = validation_max - t_medium
+            fraction = (clamped - t_medium) / span if span > 0 else 1.0
+            score = LOW_MAX + 1 + round((MEDIUM_MAX - LOW_MAX - 1) * fraction)
+        return max(0, min(MEDIUM_MAX, score))
 
     # ── Score → tier ────────────────────────────────────────
     def get_risk_tier(self, score: int) -> RiskTier:

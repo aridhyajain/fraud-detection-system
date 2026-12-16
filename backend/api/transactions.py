@@ -12,6 +12,7 @@ GET  /stats           – aggregate statistics for the dashboard
 
 import random
 import string
+import logging
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
 
@@ -29,6 +30,7 @@ from services.risk_scorer import MEDIUM_MAX
 
 router = APIRouter(prefix="/api/v1/transactions", tags=["Transactions"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 # ── Pydantic schemas ────────────────────────────────────────────
@@ -133,6 +135,14 @@ def _send_transaction_email(to_email: str, subject: str, body: str) -> None:
     server.login(settings.GMAIL_ADDRESS, settings.GMAIL_APP_PASSWORD)
     server.send_message(msg)
     server.quit()
+
+
+def _send_approved_notification(to_email: str, subject: str, body: str, transaction_id: int) -> None:
+    """Send the approval notification without affecting the committed transaction."""
+    try:
+        _send_transaction_email(to_email, subject, body)
+    except Exception:
+        logger.exception("Approved transaction email failed for transaction %s", transaction_id)
 
 
 def _utcnow() -> datetime:
@@ -254,6 +264,7 @@ def analyze_transaction(
 @router.post("/submit", response_model=SubmitResponse)
 def submit_transaction(
     txn: TransactionCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Admin = Depends(require_role("user"))
 ):
@@ -315,14 +326,13 @@ def submit_transaction(
 
     # ── Low risk → approved ─────────────────────────────────
     if tier == "Low":
-        try:
-            _send_transaction_email(
-                current_user.email,
-                "Transaction Approved",
-                f"Your transaction of {amount_str} to {receiver} has been approved.",
-            )
-        except Exception as e:
-            print(f"Email send failed (approved): {e}")
+        background_tasks.add_task(
+            _send_approved_notification,
+            current_user.email,
+            "Transaction Approved",
+            f"Your transaction of {amount_str} to {receiver} has been approved.",
+            db_txn.id,
+        )
 
         return SubmitResponse(
             status="approved",
